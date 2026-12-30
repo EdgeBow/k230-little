@@ -1,0 +1,7 @@
+#!/bin/sh
+# Serial console auto-login for K230 little-core Linux (Buildroot/BusyBox).
+# Started by getty with "-n -l /sbin/autologin"; getty passes "--" as $1,
+# so all arguments are intentionally ignored here.
+# "login -f root" skips password authentication and sets up a normal
+# root login session (/etc/profile, HOME, controlling tty, Ctrl+C).
+exec /bin/login -f root
