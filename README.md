@@ -4,6 +4,19 @@
 
 [原始 EIP 存档](https://github.com/EdgeBow/k230-little/tree/EIP-V1.0.0.20261117) 单独保留 20261117 目录的 59 个文件和原有布局，含三份路径说明。
 
+## 小核第二版 · 按键与指示灯
+
+[第一版](https://github.com/EdgeBow/k230-little/tree/a402c68266caa1ccde2dbd58a695da5de5a93941) · [第二版](https://github.com/EdgeBow/k230-little/tree/little-v2) · [查看版本差异](https://github.com/EdgeBow/k230-little/compare/a402c68266caa1ccde2dbd58a695da5de5a93941...little-v2)
+
+第二版同步更新了 LVGL 按键处理、消息传递、界面事件以及 Linux 和 U-Boot 设备树。GPIO33 交给应用拍照，GPIO27 保留为系统按键。指示灯低电平点亮。
+
+| 用途 | GPIO 编号 | 功能 |
+| --- | --- | --- |
+| 按键 | 31、32、33、34、35、36、37 | 依次为冻结、亮度、拍照、缩放、边框、录像、白平衡 |
+| 亮度指示 | 14、15、16 | 亮度按 0%、30%、60%、90% 循环 |
+| 缩放指示 | 17、18、19 | 显示缩放档位 |
+| 录像指示 | 21 | 显示录像状态 |
+
 ## 恢复
 
 在本仓库根目录校验后，将文件复制到一份干净的官方 v2.0 SDK。复制会覆盖同名文件，请先备份目标目录的改动。

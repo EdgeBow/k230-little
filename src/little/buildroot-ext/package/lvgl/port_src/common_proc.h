@@ -20,13 +20,23 @@
 #define IPC_MSG "my_app"                // 需要与大核一致
 
 // io_proc.c
-#define MAX_GPIOS 8
-#define WB_KEY          0   // 白平衡键         14
-#define IMG_FREEZE      1   // 图像冻结         15
-#define IMG_CAPTURE     2   // 图像捕获         16
-#define VID_RECORD      3   // 视频录制         17
-#define INC_LED         4   // 增加LED亮度      18
-#define DEC_LED         5   // 减少LED亮度      19
+// 按键使用实际GPIO编号
+#define IMG_FREEZE      31  // 图像冻结
+#define LED_KEY         32  // LED亮度
+#define IMG_CAPTURE     33  // 图像捕获
+#define IMG_SCALE       34  // 图像缩放
+#define MASK_MODE       35  // 边框类型
+#define VID_RECORD      36  // 视频录制
+#define WB_KEY          37  // 白平衡
+
+#define LIGHT_LED1      14
+#define LIGHT_LED2      15
+#define LIGHT_LED3      16
+#define SCALE_LED1      17
+#define SCALE_LED2      18
+#define SCALE_LED3      19
+#define RECORD_LED      21
+
 #define RECORDING_STATE_STOPPED  0   // 录像停止
 #define RECORDING_STATE_RECORDING 1  // 录像中
 #define PWM_PATH "/sys/class/pwm/pwmchip0/pwm0"     // 定义PWM sysfs接口路径
@@ -59,12 +69,8 @@ typedef enum {
     UI_CMD_DUMPPIC_RESULT,
     UI_CMD_WBCTRL_RESULT,
     UI_CMD_ERROR,
-    UI_CMD_LED_INC,
-    UI_CMD_LED_DEC,
+    UI_CMD_GPIO_KEY,
 } ui_cmd_e;
-
-// io_proc.c
-typedef void (*gpio_callback_t)(int gpiochip, void *user_data);                                    // GPIO回调函数类型
 
 // ====================== 变量声明 ======================
 // fs_proc.c
@@ -102,21 +108,23 @@ int umount_usb(void);
 int msg_proc_init(void);
 void msg_deinit(void);
 int ui_msg_proc(void);
-int ui_post_led_key(int increase);
+int ui_post_gpio_key(int gpio);
 int msg_send_cmd(uint32_t cmd);
 int msg_send_cmd_with_data(uint32_t cmd, void *payload, uint32_t payload_len);
 // ---------- 串口通信函数 ----------
 int uart_init(void);                                                                                   // 初始化串口
 int uart_send(const char *data, uint32_t len);                                                        // 发送数据
 void uart_deinit(void);                                                                                // 关闭串口
-void uart_send_cmd(uint8_t cmd_id, const uint8_t *body, uint32_t body_len);                        // 发送命令
+int uart_send_cmd(uint8_t cmd_id, const uint8_t *body, uint32_t body_len);                        // 发送命令
 
 // io_proc.c
 // ---------- PWM函数 ----------
 void pwm_user_init(void);
-void pwm_adjust_led(int increase);
 void pwm_enable(int enable);
 // ---------- GPIO函数 ----------
+void gpio_key_pressed(int gpio);
+void record_result(int cmd);
+int record_busy(void);
 void gpio_user_init(void);
 void gpio_deinit(void);
 

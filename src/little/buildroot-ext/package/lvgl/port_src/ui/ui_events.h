@@ -52,14 +52,6 @@ void IncImgSaturation(lv_event_t * e);  // 增加饱和度
 void DecImgSharp(lv_event_t * e);     // 减小锐度
 void IncImgSharp(lv_event_t * e);     // 增大锐度
 
-// 图像缩放
-void ImgShrink(lv_event_t * e);       // 缩小图像
-void ImgEnlarge(lv_event_t * e);      // 放大图像
-
-// 边框类型
-void DecMask(lv_event_t * e);
-void IncMask(lv_event_t * e);
-
 #ifdef __cplusplus
 } /*extern "C"*/
 #endif

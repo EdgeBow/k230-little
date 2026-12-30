@@ -99,22 +99,25 @@
 	status = "okay";
 };
 
-//key 设备树中GPIO控制器的使能配置，如果不声明，系统将无法访问这些GPIO控制器：
-&gpio14 {
-    status = "okay";
+/* GPIO33 交给应用拍照，保留原来的 GPIO27 系统按键。 */
+&gpio_key {
+    /delete-node/ key1;
 };
-&gpio15 {
-    status = "okay";
-};
-&gpio16 {
-    status = "okay";
-};
-&gpio17 {
-    status = "okay";
-};
-&gpio18 {
-    status = "okay";
-};
-&gpio19 {
-    status = "okay";
-};
+
+/* 低电平点亮的亮度、缩放和录像指示灯 */
+&gpio14 { status = "okay"; };
+&gpio15 { status = "okay"; };
+&gpio16 { status = "okay"; };
+&gpio17 { status = "okay"; };
+&gpio18 { status = "okay"; };
+&gpio19 { status = "okay"; };
+&gpio21 { status = "okay"; };
+
+/* 冻结、亮度、拍照、缩放、边框、录像、白平衡 */
+&gpio31 { status = "okay"; };
+&gpio32 { status = "okay"; };
+&gpio33 { status = "okay"; };
+&gpio34 { status = "okay"; };
+&gpio35 { status = "okay"; };
+&gpio36 { status = "okay"; };
+&gpio37 { status = "okay"; };

@@ -5,6 +5,7 @@
 
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -112,17 +113,20 @@ void uart_deinit() {                                                            
 
 int uart_send(const char *data, uint32_t len) {                                 // 发送单个字符数据
     if (uart_fd < 0) return -1;
-    if(write(uart_fd, data, len)) return -1;
-    else return 0;
+    if (write(uart_fd, data, len) != len) {
+        printf("UART send failed\n");
+        return -1;
+    }
+    return 0;
 }
 
-void uart_send_cmd(uint8_t cmd_id, const uint8_t *body, uint32_t body_len) {    // 发送自定义数据帧
+int uart_send_cmd(uint8_t cmd_id, const uint8_t *body, uint32_t body_len) {    // 发送自定义数据帧
     // 帧总长度 = 头(2) + ID(1) + 数据(n) + 尾(1)
     uint32_t frame_len = 2 + 1 + body_len + 1;
     
-    if (body_len > 10) return;  // 安全性限制
+    if (body_len > 10) return -1;  // 安全性限制
 
-    char frame[2 + 1 + 10 + 1];  // 最多支持 128 字节数据
+    char frame[2 + 1 + 10 + 1];  // 最多支持10字节数据
     frame[0] = 0x55;
     frame[1] = 0xAA;
     frame[2] = cmd_id;
@@ -133,7 +137,7 @@ void uart_send_cmd(uint8_t cmd_id, const uint8_t *body, uint32_t body_len) {    
     // 帧尾
     frame[3 + body_len] = 0x0D;
 
-    uart_send(frame, frame_len);
+    return uart_send(frame, frame_len);
 }
 
 // ============================================ IPC Controller ============================================
@@ -141,6 +145,7 @@ void uart_send_cmd(uint8_t cmd_id, const uint8_t *body, uint32_t body_len) {    
 // 通用IPC消息结构体
 typedef struct {
     uint8_t cmd;                      // 命令类型
+    int gpio;                         // 按键的GPIO编号
     int8_t  result;                   // 执行结果
     char  msg[50];                    // 消息内容
     uint32_t msg_len;                 // 消息长度
@@ -160,7 +165,7 @@ static mgt_msg_t msg_mgt;              // 全局消息队列实例
 static int ipc_connect_handle = -1;         // IPC连接句柄
 static pthread_t ipc_message_handle;  // IPC消息处理线程
 
-static ui_msg_t* ui_msg_alloc(uint32_t size);
+static ui_msg_t* ui_msg_alloc(void);
 static void ui_msg_free(ui_msg_t *pmsg);
 static int ui_msg_put(ui_msg_t *pmsg);
 static int ui_msg_get(ui_msg_t **ppmsg);
@@ -169,11 +174,9 @@ static int msg_send_data(uint32_t cmd, void *payload, uint32_t payload_len);
 // -------------------- IPC消息管理 --------------------
 
 // UI消息内存管理
-static ui_msg_t* ui_msg_alloc(uint32_t size)
+static ui_msg_t* ui_msg_alloc(void)
 {
-    // 分配消息内存（包含额外空间）
-    ui_msg_t *msg = (ui_msg_t *)malloc(sizeof(ui_msg_t) + size);
-    return msg;
+    return calloc(1, sizeof(ui_msg_t));
 }
 
 static void ui_msg_free(ui_msg_t *pmsg)
@@ -232,7 +235,7 @@ static int ui_msg_get(ui_msg_t **ppmsg)
 static int common_msg_proc_helper(uint32_t cmd, int8_t *pdata, uint32_t len)    // 通用消息处理辅助函数：将IPC消息包装后放入消息队列
 {
     // 分配消息内存
-    ui_msg_t *pmsg = ui_msg_alloc(sizeof(ui_msg_t));
+    ui_msg_t *pmsg = ui_msg_alloc();
     if (!pmsg) {
         printf("%s: memory allocation failed\n", __func__);
         return -1;
@@ -255,10 +258,16 @@ static int common_msg_proc_helper(uint32_t cmd, int8_t *pdata, uint32_t len)    
     return ui_msg_put(pmsg);
 }
 
-// 复用线程安全的 UI 队列，按入队顺序在主线程调光。
-int ui_post_led_key(int increase)
+// GPIO线程只发送按键编号，界面和指示灯由主线程更新。
+int ui_post_gpio_key(int gpio)
 {
-    return common_msg_proc_helper(increase ? UI_CMD_LED_INC : UI_CMD_LED_DEC, NULL, 0);
+    ui_msg_t *pmsg = ui_msg_alloc();
+    if (pmsg == NULL) {
+        return -1;
+    }
+    pmsg->cmd = UI_CMD_GPIO_KEY;
+    pmsg->gpio = gpio;
+    return ui_msg_put(pmsg);
 }
 
 static void msg_recv(int handle, k_ipcmsg_message_t *msg)       // IPC消息接收回调函数：根据命令类型进行分发处理
@@ -337,6 +346,7 @@ static void* thread_ipcmsg(void* arg)              // IPC连接线程函数：�
     // 连接IPC服务
     if (kd_ipcmsg_connect(&handle, IPC_MSG, msg_recv)) {
         printf("[IPC] Connection failed\n");
+        return NULL;
     } else {
         printf("[IPC] Connection successful, handle: %d\n", handle);
     }
@@ -425,9 +435,10 @@ static int msg_send_data(uint32_t cmd, void *payload, uint32_t payload_len)     
     }
 
     // 发送消息
-    kd_ipcmsg_send_only(ipc_connect_handle, pReq);
+    int ret = kd_ipcmsg_send_only(ipc_connect_handle, pReq);
     kd_ipcmsg_destroy_message(pReq);  // 销毁消息
 
+    if (ret != 0) return -1;
     printf("[IPC] Sent command: %u\n", cmd);   // 发送命令：msg_cmd_e共用体编号
     return 0;
 }
@@ -457,18 +468,19 @@ int ui_msg_proc(void)                                        // 处理并显示�
 
     // 根据消息命令类型进行处理
     switch (pmsg->cmd) {
-        case UI_CMD_LED_INC:
-        case UI_CMD_LED_DEC:
-            pwm_adjust_led(pmsg->cmd == UI_CMD_LED_INC);
+        case UI_CMD_GPIO_KEY:
+            gpio_key_pressed(pmsg->gpio);
             ui_msg_free(pmsg);
             return 0;
         case UI_CMD_SENDMSG_RESULT:   // 发送消息结果
             printf("%s\n",pmsg->msg);
             break;
-        case UI_CMD_STARTREC_RESULT:  // 开始录像结果
+        case UI_CMD_STARTREC_RESULT:
+            record_result(pmsg->cmd);  // 开始录像结果
             printf("%s\n",pmsg->msg);
             break;
-        case UI_CMD_STOPREC_RESULT:   // 停止录像结果
+        case UI_CMD_STOPREC_RESULT:
+            record_result(pmsg->cmd);   // 停止录像结果
             printf("%s\n",pmsg->msg);
             break;
         case UI_CMD_DUMPPIC_RESULT:   // 拍照结果
@@ -477,7 +489,8 @@ int ui_msg_proc(void)                                        // 处理并显示�
         case UI_CMD_WBCTRL_RESULT:   // 白平衡结果
             printf("%s\n",pmsg->msg);
             break;
-        case UI_CMD_ERROR:            // 错误消息
+        case UI_CMD_ERROR:
+            record_result(pmsg->cmd);            // 错误消息
             printf("[MSG] Command: 0x%08X, Result: %s\n", pmsg->cmd, pmsg->msg);
             break;
         default:

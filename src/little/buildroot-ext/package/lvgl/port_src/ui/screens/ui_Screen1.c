@@ -274,62 +274,6 @@ void ui_event_Image6(lv_event_t * e)
     }
 }
 
-void ui_event_Image7(lv_event_t * e)
-{
-    lv_event_code_t event_code = lv_event_get_code(e);
-
-    if(event_code == LV_EVENT_SHORT_CLICKED) {
-        _ui_spinbox_step(ui_Spinbox3, -1);
-        ImgShrink(e);
-    }
-    if(event_code == LV_EVENT_LONG_PRESSED_REPEAT) {
-        _ui_spinbox_step(ui_Spinbox3, -1);
-        ImgShrink(e);
-    }
-}
-
-void ui_event_Image8(lv_event_t * e)
-{
-    lv_event_code_t event_code = lv_event_get_code(e);
-
-    if(event_code == LV_EVENT_LONG_PRESSED_REPEAT) {
-        _ui_spinbox_step(ui_Spinbox3, 1);
-        ImgEnlarge(e);
-    }
-    if(event_code == LV_EVENT_SHORT_CLICKED) {
-        _ui_spinbox_step(ui_Spinbox3, 1);
-        ImgEnlarge(e);
-    }
-}
-
-void ui_event_Image9(lv_event_t * e)
-{
-    lv_event_code_t event_code = lv_event_get_code(e);
-
-    if(event_code == LV_EVENT_SHORT_CLICKED) {
-        _ui_spinbox_step(ui_Spinbox4, -1);
-        DecMask(e);
-    }
-    if(event_code == LV_EVENT_LONG_PRESSED_REPEAT) {
-        _ui_spinbox_step(ui_Spinbox4, -1);
-        DecMask(e);
-    }
-}
-
-void ui_event_Image10(lv_event_t * e)
-{
-    lv_event_code_t event_code = lv_event_get_code(e);
-
-    if(event_code == LV_EVENT_LONG_PRESSED_REPEAT) {
-        _ui_spinbox_step(ui_Spinbox4, 1);
-        IncMask(e);
-    }
-    if(event_code == LV_EVENT_SHORT_CLICKED) {
-        _ui_spinbox_step(ui_Spinbox4, 1);
-        IncMask(e);
-    }
-}
-
 void ui_event_Image19(lv_event_t * e)
 {
     lv_event_code_t event_code = lv_event_get_code(e);
@@ -977,7 +921,7 @@ void ui_Screen1_screen_init(void)
     lv_obj_set_x(ui_Image7, -54);
     lv_obj_set_y(ui_Image7, -253);
     lv_obj_set_align(ui_Image7, LV_ALIGN_CENTER);
-    lv_obj_add_flag(ui_Image7, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_ADV_HITTEST);     /// Flags
+    lv_obj_add_flag(ui_Image7, LV_OBJ_FLAG_HIDDEN);  // 改用实体按键
     lv_obj_clear_flag(ui_Image7, LV_OBJ_FLAG_CLICK_FOCUSABLE | LV_OBJ_FLAG_SCROLLABLE);      /// Flags
     lv_img_set_zoom(ui_Image7, 190);
     ui_object_set_themeable_style_property(ui_Image7, LV_PART_MAIN | LV_STATE_DEFAULT, LV_STYLE_IMG_RECOLOR,
@@ -1005,7 +949,7 @@ void ui_Screen1_screen_init(void)
     lv_spinbox_set_digit_format(ui_Spinbox3, 1, 0);
     lv_spinbox_set_range(ui_Spinbox3, 1, 3);
     lv_spinbox_set_cursor_pos(ui_Spinbox3, 1 - 1);
-    lv_spinbox_set_value(ui_Spinbox3, 2);
+    lv_spinbox_set_value(ui_Spinbox3, 1);
     lv_obj_set_style_bg_color(ui_Spinbox3, lv_color_hex(0xFFFFFF), LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_bg_opa(ui_Spinbox3, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_border_width(ui_Spinbox3, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
@@ -1029,7 +973,7 @@ void ui_Screen1_screen_init(void)
     lv_obj_set_x(ui_Image8, 87);
     lv_obj_set_y(ui_Image8, -252);
     lv_obj_set_align(ui_Image8, LV_ALIGN_CENTER);
-    lv_obj_add_flag(ui_Image8, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_ADV_HITTEST);     /// Flags
+    lv_obj_add_flag(ui_Image8, LV_OBJ_FLAG_HIDDEN);  // 改用实体按键
     lv_obj_clear_flag(ui_Image8, LV_OBJ_FLAG_CLICK_FOCUSABLE | LV_OBJ_FLAG_SCROLLABLE);      /// Flags
     lv_img_set_zoom(ui_Image8, 190);
     ui_object_set_themeable_style_property(ui_Image8, LV_PART_MAIN | LV_STATE_DEFAULT, LV_STYLE_IMG_RECOLOR,
@@ -1066,7 +1010,7 @@ void ui_Screen1_screen_init(void)
     lv_obj_set_x(ui_Image9, -54);
     lv_obj_set_y(ui_Image9, -253);
     lv_obj_set_align(ui_Image9, LV_ALIGN_CENTER);
-    lv_obj_add_flag(ui_Image9, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_ADV_HITTEST);     /// Flags
+    lv_obj_add_flag(ui_Image9, LV_OBJ_FLAG_HIDDEN);  // 改用实体按键
     lv_obj_clear_flag(ui_Image9, LV_OBJ_FLAG_CLICK_FOCUSABLE | LV_OBJ_FLAG_SCROLLABLE);      /// Flags
     lv_img_set_zoom(ui_Image9, 190);
     ui_object_set_themeable_style_property(ui_Image9, LV_PART_MAIN | LV_STATE_DEFAULT, LV_STYLE_IMG_RECOLOR,
@@ -1103,7 +1047,7 @@ void ui_Screen1_screen_init(void)
     lv_obj_set_x(ui_Image10, 87);
     lv_obj_set_y(ui_Image10, -252);
     lv_obj_set_align(ui_Image10, LV_ALIGN_CENTER);
-    lv_obj_add_flag(ui_Image10, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_ADV_HITTEST);     /// Flags
+    lv_obj_add_flag(ui_Image10, LV_OBJ_FLAG_HIDDEN);  // 改用实体按键
     lv_obj_clear_flag(ui_Image10, LV_OBJ_FLAG_CLICK_FOCUSABLE | LV_OBJ_FLAG_SCROLLABLE);      /// Flags
     lv_img_set_zoom(ui_Image10, 190);
     ui_object_set_themeable_style_property(ui_Image10, LV_PART_MAIN | LV_STATE_DEFAULT, LV_STYLE_IMG_RECOLOR,
@@ -1314,10 +1258,6 @@ void ui_Screen1_screen_init(void)
     lv_obj_add_event_cb(ui_Image16, ui_event_Image16, LV_EVENT_ALL, NULL);
     lv_obj_add_event_cb(ui_Image5, ui_event_Image5, LV_EVENT_ALL, NULL);
     lv_obj_add_event_cb(ui_Image6, ui_event_Image6, LV_EVENT_ALL, NULL);
-    lv_obj_add_event_cb(ui_Image7, ui_event_Image7, LV_EVENT_ALL, NULL);
-    lv_obj_add_event_cb(ui_Image8, ui_event_Image8, LV_EVENT_ALL, NULL);
-    lv_obj_add_event_cb(ui_Image9, ui_event_Image9, LV_EVENT_ALL, NULL);
-    lv_obj_add_event_cb(ui_Image10, ui_event_Image10, LV_EVENT_ALL, NULL);
     lv_obj_add_event_cb(ui_Image19, ui_event_Image19, LV_EVENT_ALL, NULL);
     lv_obj_add_event_cb(ui_Image20, ui_event_Image20, LV_EVENT_ALL, NULL);
     lv_obj_add_event_cb(ui_Image23, ui_event_Image23, LV_EVENT_ALL, NULL);

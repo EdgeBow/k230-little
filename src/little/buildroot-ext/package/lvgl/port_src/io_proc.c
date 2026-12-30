@@ -9,19 +9,15 @@
 #include <errno.h>
 #include <pthread.h>
 #include <linux/gpio.h>
-#include <poll.h>
 #include <sys/ioctl.h>
-#include <linux/i2c-dev.h>
-#include <ctype.h>
+#include <glob.h>
 
 ////////////////////////////////////////////////////////////////////////////////////////////
 // PWM
-static const char *const led_labels[] = {
-    "LED亮度: 0", "LED亮度: 1级", "LED亮度: 2级", "LED亮度: 3级"
-};
-enum { LED_MAX_LEVEL = sizeof(led_labels) / sizeof(led_labels[0]) - 1 };
-static int led_level = LED_MAX_LEVEL;  // 上电默认 3 级，90%
-static int pwm_ready;
+#define PWM_PERIOD_NS 20000        // PWM频率为50kHz，一个周期为20000纳秒
+
+static int light_num = 0;          // 上电从0%开始
+static int pwm_ready = 0;          // 0：PWM未初始化，1：PWM初始化成功
 
 /**
  * @brief 向PWM属性文件写入值
@@ -43,7 +39,9 @@ static int write_pwm_attr(const char *attr, const char *value) {
 
     ssize_t written = write(fd, value, strlen(value));
     if (written != (ssize_t)strlen(value)) {
-        if (written >= 0) errno = EIO;
+        if (written >= 0) {
+            errno = EIO;
+        }
         perror(path);
         close(fd);
         return -1;
@@ -70,350 +68,441 @@ static void pwm_init() {
 }
 
 /**
- * @brief 设置PWM参数
- * @param freq_hz PWM频率（单位：Hz）
- * @param duty_percent 占空比（单位：百分比，0-100）
- * 
- * 将频率转换为周期（纳秒），然后计算占空比时间
- * 注意：period_ns = 1秒 / 频率，1秒 = 10^9纳秒
+ * @brief 设置LED亮度
+ * @param brightness 占空比，取值为0、30、60、90
+ * @return 成功返回0，失败返回-1
  */
-static int pwm_set(int freq_hz, float duty_percent) {
-    int period_ns = 1000000000 / freq_hz;
-    int duty_ns = (int)(period_ns * duty_percent / 100.0f);
-
+static int pwm_set(int brightness)
+{
     char buf[32];
 
-    snprintf(buf, sizeof(buf), "%d", period_ns);
-    if (write_pwm_attr("period", buf) < 0) return -1;
-
+    // 高电平时间 = 周期 × 占空比。例如30%对应20000 × 30 / 100 = 6000纳秒
+    int duty_ns = PWM_PERIOD_NS * brightness / 100;
     snprintf(buf, sizeof(buf), "%d", duty_ns);
+
     return write_pwm_attr("duty_cycle", buf);
 }
 
 /**
- * @brief 使能或禁用PWM输出
- * @param enable 1:使能PWM输出，0:禁用PWM输出
+ * @brief 控制PWM输出，1为开启，0为关闭
  */
-void pwm_enable(int enable) {
-    write_pwm_attr("enable", enable ? "1" : "0");
+void pwm_enable(int enable)
+{
+    if (enable == 1) {
+        write_pwm_attr("enable", "1");
+    } else {
+        write_pwm_attr("enable", "0");
+    }
 }
 
 /**
- * @brief 用户PWM初始化函数
- * 
- * 初始化PWM并设置初始参数：
- * 1. 导出PWM0通道
- * 2. 设置频率为50kHz，占空比为90%
- * 3. 使能PWM输出
+ * @brief 初始化PWM，默认频率50kHz，亮度0%
  */
-void pwm_user_init() {
-    pwm_init();
-    pwm_ready = pwm_set(50000, led_level * PWM_STEP) == 0 &&
-                write_pwm_attr("enable", "1") == 0;
-    if (!pwm_ready) {
-        fprintf(stderr, "PWM init failed, LED keys disabled\n");
+void pwm_user_init(void)
+{
+    char buf[32];
+
+    pwm_ready = 0;
+    pwm_init();                                     // 导出PWM0通道
+
+    // 1. 设置PWM周期，调节亮度时不需要重复设置
+    snprintf(buf, sizeof(buf), "%d", PWM_PERIOD_NS);
+    if (write_pwm_attr("period", buf) < 0) {
         return;
     }
+
+    // 2. 设置初始亮度
+    if (pwm_set(light_num) < 0) {
+        return;
+    }
+
+    // 3. 开启PWM输出
+    if (write_pwm_attr("enable", "1") < 0) {
+        return;
+    }
+
+    pwm_ready = 1;
     printf("PWM init success\n");
 }
 
-// 仅在主线程处理按键，确保占空比写入和 LVGL 提示顺序一致。
-void pwm_adjust_led(int increase)
+////////////////////////////////////////////////////////////////////////////////////////////
+// 指示灯接在GPIO和电源之间，输出0亮，输出1灭。
+static const int led_pins[] = {LIGHT_LED1, LIGHT_LED2, LIGHT_LED3,
+                         SCALE_LED1, SCALE_LED2, SCALE_LED3, RECORD_LED};
+static int led_exported[7];
+
+static int gpio_write_file(const char *path, const char *value)
 {
-    if (!pwm_ready) return;
+    int fd = open(path, O_WRONLY);
+    if (fd < 0) {
+        perror(path);
+        return -1;
+    }
 
-    int next = led_level + (increase ? 1 : -1);
-    if (next < 0) next = 0;
-    if (next > LED_MAX_LEVEL) next = LED_MAX_LEVEL;
+    int len = strlen(value);
+    int ret = write(fd, value, len);
+    close(fd);
+    if (ret != len) {
+        printf("GPIO write failed: %s = %s\n", path, value);
+        return -1;
+    }
+    return 0;
+}
 
-    if (next != led_level && pwm_set(50000, next * PWM_STEP) < 0) return;
-    led_level = next;
-    msg_append(led_labels[led_level]);
-    printf("LED亮度:%d%%\n", led_level * PWM_STEP);
+static void led_init(void)
+{
+    char path[64];
+    char number[8];
+
+    for (int i = 0; i < 7; i++) {
+        int gpio = led_pins[i];
+        snprintf(path, sizeof(path), "/sys/class/gpio/gpio%d/direction", gpio);
+        if (access(path, F_OK) != 0) {
+            snprintf(number, sizeof(number), "%d", gpio);
+            if (gpio_write_file("/sys/class/gpio/export", number) < 0) {
+                continue;
+            }
+            led_exported[i] = 1;
+        }
+        // 设置为输出，同时给高电平，让灯默认熄灭。
+        if (gpio_write_file(path, "high") < 0) {
+            printf("GPIO%d LED init failed\n", gpio);
+        }
+    }
+}
+
+static void led_set(int gpio, int on)
+{
+    char path[64];
+    snprintf(path, sizeof(path), "/sys/class/gpio/gpio%d/value", gpio);
+    if (on) {
+        gpio_write_file(path, "0");
+    } else {
+        gpio_write_file(path, "1");
+    }
+}
+
+static void show_brightness(void)
+{
+    led_set(LIGHT_LED1, light_num >= 30);
+    led_set(LIGHT_LED2, light_num >= 60);
+    led_set(LIGHT_LED3, light_num >= 90);
+}
+
+// GPIO32每按一次，亮度按0%、30%、60%、90%、0%循环。
+static void change_brightness(void)
+{
+    if (pwm_ready == 0) {
+        return;
+    }
+
+    int new_light = light_num + PWM_STEP;
+    if (new_light > 90) {
+        new_light = 0;
+    }
+    if (pwm_set(new_light) < 0) {
+        return;
+    }
+
+    light_num = new_light;
+    show_brightness();
+    switch (light_num) {
+        case 0:
+            msg_append("LED亮度: 0");
+            break;
+        case 30:
+            msg_append("LED亮度: 1级");
+            break;
+        case 60:
+            msg_append("LED亮度: 2级");
+            break;
+        case 90:
+            msg_append("LED亮度: 3级");
+            break;
+    }
+    printf("LED亮度:%d%%\n", light_num);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////
-// GPIO
-typedef struct { /* * GPIO信息结构体 * 用于存储GPIO相关的状态和配置信息 */
-    int gpiochip; //  GPIO芯片号
-    int fd_in;   // event_req.fd,GPIO输入文件描述符
-    int fd_out;  // req.fd, GPIO输出文件描述符
-    gpio_callback_t callback; //  GPIO回调函数指针，用于处理GPIO事件
-    void *user_data; //  用户数据指针，可用于传递自定义数据到回调函数
-    pthread_t thread; //  线程ID，用于GPIO事件处理线程
-    struct gpiohandle_data out_data; //  GPIO输出数据结构，用于存储GPIO的输出状态
-    int valid; //  标志位，表示GPIO是否有效/已初始化
-    int busy; //  标志位，表示GPIO是否正在被使用/忙状态
-} gpio_info_t;
+// 缩放串口值为0～2，边框串口值为1～3，界面均显示1～3级。
+static uint8_t current_ImgScale = 0;
+static uint8_t current_MaskMode = 1;
 
-static gpio_info_t gpios[MAX_GPIOS];
-static int gpio_count = 0;
-uint8_t recording_state = RECORDING_STATE_STOPPED;  // 记录当前录像状态，初始为停止状态
-
-
-static void* gpio_thread_func(void *arg)                            // GPIO事件处理线程函数
+static void set_image_scale(uint8_t scale)
 {
-    gpio_info_t *gpio = (gpio_info_t *)arg;
-    struct gpioevent_data event_data;
-    uint64_t last_event_ns = 0;
-    struct pollfd poll_fd = {
-        .fd = gpio->fd_in,
-        .events = POLLIN
-    };
-
-    while (1) {                                                     // 不断循环等待GPIO事件
-        int ret = poll(&poll_fd, 1, -1);
-        if (ret < 0 && errno == EINTR) continue;
-        if (ret <= 0 || !(poll_fd.revents & POLLIN)) break;
-        ssize_t n = read(gpio->fd_in, &event_data, sizeof(event_data));
-        if (n < 0 && errno == EINTR) continue;
-        if (n != sizeof(event_data)) break;
-
-        // 每个按键线程独立消抖，避免在初始化期间遍历仍在增加的 GPIO 列表。
-        if (last_event_ns && event_data.timestamp - last_event_ns < 300000000ULL)
-            continue;
-        last_event_ns = event_data.timestamp;
-        if (gpio->callback)
-            gpio->callback(gpio->gpiochip, gpio->user_data);
+    if (uart_send_cmd(8, &scale, 1) < 0) {
+        printf("Image scale command failed\n");
+        return;
     }
-    return NULL;
+    current_ImgScale = scale;
+    led_set(SCALE_LED1, 1);
+    led_set(SCALE_LED2, scale >= 1);
+    led_set(SCALE_LED3, scale >= 2);
+    lv_spinbox_set_value(ui_Spinbox3, scale + 1);
 }
 
-static int gpio_add_input(int gpiochip, gpio_callback_t cb, unsigned int eventflags, void *user_data)   // 添加GPIO输入线程
+static void set_mask_mode(uint8_t mode)
 {
-    if (gpio_count >= MAX_GPIOS) return -1;                     // 检查是否已达到最大GPIO数量限制
-
-    char path[32];
-    snprintf(path, sizeof(path), "/dev/gpiochip%d", gpiochip);  // 将格式化的字符串安全地写入到指定大小的缓冲区buf中
-    int fd = open(path, O_RDONLY);                              // 打开GPIO控制器设备文件
-    if (fd < 0) return -1;
-
-    struct gpioevent_request event_req = {0};
-    event_req.lineoffset = 0;
-    event_req.handleflags = GPIOHANDLE_REQUEST_INPUT;           // 请求标志，指定 GPIO 引脚的模式，如 GPIOHANDLE_REQUEST_OUTPUT 表示输出模式。
-    event_req.eventflags = eventflags;                          // 事件标志，用于指定要监听的事件类型
-    strcpy(event_req.consumer_label, "gpio_input");             // 请求者标签，一个字符串，用于标识请求 GPIO 引脚的应用程序
-
-    if (ioctl(fd, GPIO_GET_LINEEVENT_IOCTL, &event_req) < 0) {  // 调用ioctl函数请求GPIO事件
-        close(fd);
-        return -1;
+    if (uart_send_cmd(3, &mode, 1) < 0) {
+        printf("Mask mode command failed\n");
+        return;
     }
-
-    gpio_info_t *g = &gpios[gpio_count++];
-    g->gpiochip = gpiochip;                     // 记录GPIO控制器编号
-    g->fd_in = event_req.fd;                    // 保存输入文件描述符
-    g->fd_out = -1; // 未设置为输出
-    g->callback = cb;                           // 保存回调函数
-    g->user_data = user_data;                   // 保存用户数据
-    g->valid = 1;                               // 标记为有效
-
-    pthread_create(&g->thread, NULL, gpio_thread_func, g);        // 创建线程以处理GPIO事件
-    close(fd);
-    return 0;
+    current_MaskMode = mode;
+    lv_spinbox_set_value(ui_Spinbox4, mode);
 }
 
+////////////////////////////////////////////////////////////////////////////////////////////
+// 录像灯只根据大核返回的录像结果更新。
+uint8_t recording_state = RECORDING_STATE_STOPPED;
+static int record_pending = 0;
+static uint32_t record_send_time = 0;
 
-/* 
-int gpio_set_output(int gpiochip, int default_value)            // GPIO输出,用户方式,不可用,原因未知
+// 等待回执期间禁止重复操作。超过5秒未收到回复，允许重试。
+static int waiting_for_record(void)
 {
-    char path[32];
-    snprintf(path, sizeof(path), "/dev/gpiochip%d", gpiochip);
-    int fd = open(path, O_RDWR);
-    if (fd < 0) return -1;
-
-    struct gpiohandle_request req = {0};
-    req.lineoffsets[0] = 0;
-    req.flags = GPIOHANDLE_REQUEST_OUTPUT;
-    req.lines = 1;
-    req.default_values[0] = default_value;
-    strcpy(req.consumer_label, "gpio_output");
-
-    if (ioctl(fd, GPIO_GET_LINEHANDLE_IOCTL, &req) < 0) {
-        close(fd);
-        return -1;
+    if (record_pending && lv_tick_elaps(record_send_time) >= 5000) {
+        record_pending = 0;
+        printf("Record reply timeout\n");
     }
-    usleep(5000);
-    printf("[set] gpiochip%d output, fd=%d, request_fd=%d\n", gpiochip, fd, req.fd);
-    usleep(5000);
-    // 查找或创建记录
-    gpio_info_t *g = NULL;
-    for (int i = 0; i < gpio_count; i++) {
-        if (gpios[i].gpiochip == gpiochip && gpios[i].valid) {
-            g = &gpios[i];
-            break;
-        }
-    }
-    if (!g && gpio_count < MAX_GPIOS) {
-        g = &gpios[gpio_count++];
-        g->gpiochip = gpiochip;
-        g->fd_in = -1;
-    }
-
-    g->valid = 1;
-    g->fd_out = req.fd;
-    g->out_data.values[0] = default_value;
-    close(fd);
-    return 0;
+    return record_pending;
 }
 
-int gpio_write_output(int gpiochip, int value)
+int record_busy(void)
 {
-    for (int i = 0; i < gpio_count; i++) {
-        if (gpios[i].gpiochip == gpiochip && gpios[i].fd_out >= 0 && gpios[i].valid) {
-            gpios[i].out_data.values[0] = value;
-            printf("set gpio%d %d ,fd_out:%d\n",gpios[i].gpiochip,gpios[i].out_data.values[0],gpios[i].fd_out);
-            int ret=ioctl(gpios[i].fd_out, GPIOHANDLE_SET_LINE_VALUES_IOCTL, &gpios[i].out_data);
-            printf("ret:%d\n",ret);
-            return ret;
-        }
-    }
-    return -1;
+    return recording_state == RECORDING_STATE_RECORDING || waiting_for_record();
 }
- */
 
-// int gpio_set_output_sysfs(int gpio_number, int default_value)            //GPIO输出,sysfs方式,可用
-// {
-//     char path[64];
-//     FILE *fp;
+void record_result(int cmd)
+{
+    record_pending = 0;
+    if (cmd == UI_CMD_STARTREC_RESULT) {
+        recording_state = RECORDING_STATE_RECORDING;
+        led_set(RECORD_LED, 1);
+        start_record_blink();
+    } else if (cmd == UI_CMD_STOPREC_RESULT) {
+        recording_state = RECORDING_STATE_STOPPED;
+        led_set(RECORD_LED, 0);
+        stop_record_blink();
+    }
+    // 收到错误消息时，保留上一次确认的录像状态。
+}
 
-//     // 导出 GPIO
-//     fp = fopen("/sys/class/gpio/export", "w");
-//     if (!fp) {
-//         perror("export");
-//         return -1;
-//     }
-//     fprintf(fp, "%d", gpio_number);
-//     fclose(fp);
-//     usleep(10000); // 等待系统创建目录
+static void record_key_pressed(void)
+{
+    if (waiting_for_record()) {
+        return;
+    }
 
-//     // 设置方向为 out
-//     snprintf(path, sizeof(path), "/sys/class/gpio/gpio%d/direction", gpio_number);
-//     fp = fopen(path, "w");
-//     if (!fp) {
-//         perror("direction");
-//         return -1;
-//     }
-//     fprintf(fp, "out");
-//     fclose(fp);
-
-//     // 设置默认输出电平
-//     return gpio_write_output_sysfs(gpio_number, default_value);
-// }
-
-// int gpio_write_output_sysfs(int gpio_number, int value)
-// {
-//     char path[64];
-//     snprintf(path, sizeof(path), "/sys/class/gpio/gpio%d/value", gpio_number);
-
-//     FILE *fp = fopen(path, "w");
-//     if (!fp) {
-//         perror("value");
-//         return -1;
-//     }
-//     fprintf(fp, "%d", value ? 1 : 0);
-//     fclose(fp);
-//     return 0;
-// }
-
-
-static void key_callback(int gpiochip, void *user_data){                // 按键回调函数
-    uint8_t wbclean[3] = {0xFF, 0xFF, 0xFF};
-
-    if (user_data) {
-        printf("key_Pressed (gpiochip%d, %s)\n", gpiochip, (char*)user_data);
+    int ret;
+    if (recording_state == RECORDING_STATE_RECORDING) {
+        ret = msg_send_cmd(MSG_CMD_STOPREC);
     } else {
-        printf("key_Pressed (gpiochip%d)\n", gpiochip);
+        if (capture_and_record_enabled == FUNC_DISABLED) {
+            msg_append("未创建ID,录像失败!");
+            return;
+        }
+        ret = msg_send_cmd_with_data(MSG_CMD_STARTREC, folder_name_ID, sizeof(folder_name_ID));
     }
 
-    // 这里可以添加具体的按键处理逻辑
-    switch(gpiochip) {
-        case WB_KEY:
-            uart_send_cmd(1,wbclean,3);                    // 恢复初始状态，不然颜色会越来越偏
-            usleep(100000);
-            msg_send_cmd(MSG_CMD_WBCTRL);                   // 发送白平衡命令
-            break;
+    if (ret == 0) {
+        record_send_time = lv_tick_get();
+        record_pending = 1;
+    } else {
+        msg_append("录像命令发送失败!");
+    }
+}
+
+// 等待颜色复位100毫秒，期间主线程仍可处理其他按键。
+static void start_white_balance(lv_timer_t *timer)
+{
+    (void)timer;
+    msg_send_cmd(MSG_CMD_WBCTRL);
+}
+
+// 主线程按照按键消息的先后顺序执行，避免多个线程同时操作LVGL。
+void gpio_key_pressed(int gpio)
+{
+    uint8_t wbclean[3] = {0xFF, 0xFF, 0xFF};
+    uint8_t next;
+
+    switch (gpio) {
         case IMG_FREEZE:
             msg_send_cmd(MSG_CMD_FREEZE);
             break;
+        case LED_KEY:
+            change_brightness();
+            break;
         case IMG_CAPTURE:
-            // 检查拍照功能是否启用
             if (capture_and_record_enabled == FUNC_DISABLED) {
                 msg_append("未创建ID,图片保存失败!");
                 return;
             }
-            msg_send_cmd_with_data(MSG_CMD_DUMPPIC, folder_name_ID ,sizeof(folder_name_ID)); // 发送拍照命令，传递当前患者ID
+            msg_send_cmd_with_data(MSG_CMD_DUMPPIC, folder_name_ID, sizeof(folder_name_ID));
+            break;
+        case IMG_SCALE:
+            next = current_ImgScale + 1;
+            if (next > 2) {
+                next = 0;
+            }
+            set_image_scale(next);
+            break;
+        case MASK_MODE:
+            next = current_MaskMode + 1;
+            if (next > 3) {
+                next = 1;
+            }
+            set_mask_mode(next);
             break;
         case VID_RECORD:
-            // 检查录像功能是否启用
-            if (capture_and_record_enabled == FUNC_DISABLED) {
-                msg_append("未创建ID,录像失败!");
-                return;
-            }
-            if (recording_state == RECORDING_STATE_STOPPED) {
-                printf("Start recording...\n");
-                recording_state = RECORDING_STATE_RECORDING;
-                msg_send_cmd_with_data(MSG_CMD_STARTREC, folder_name_ID, sizeof(folder_name_ID));    // 发送开始录像命令，传递当前患者ID
-                start_record_blink();
-            } else {
-                printf("Stop recording...\n");
-                recording_state = RECORDING_STATE_STOPPED;
-                msg_send_cmd(MSG_CMD_STOPREC);  // 发送停止录像命令
-                stop_record_blink();
+            record_key_pressed();
+            break;
+        case WB_KEY: {
+            uart_send_cmd(1, wbclean, 3);
+            lv_timer_t *timer = lv_timer_create(start_white_balance, 100, NULL);
+            if (timer != NULL) {
+                lv_timer_set_repeat_count(timer, 1);
             }
             break;
-        case INC_LED:
-        case DEC_LED:
-            ui_post_led_key(gpiochip == INC_LED);
-            break;
-        default:
-            return;
-    }
-}
-
-void gpio_user_init(){                                                   // GPIO初始化
-    memset(gpios, 0, sizeof(gpios));
-    gpio_count = 0;
-    usleep(100000);
-
-    // 检查每个GPIO初始化的结果
-    if(gpio_add_input(WB_KEY, key_callback, GPIOEVENT_REQUEST_RISING_EDGE, "WB_KEY") < 0) {
-        printf("Failed to init WB_KEY\n");
-        return;
-    }
-    if(gpio_add_input(IMG_FREEZE, key_callback, GPIOEVENT_REQUEST_FALLING_EDGE, "IMG_FREEZE") < 0) {
-        printf("Failed to init IMG_FREEZE\n");
-        return;
-    }
-    if(gpio_add_input(IMG_CAPTURE, key_callback, GPIOEVENT_REQUEST_FALLING_EDGE, "IMG_CAPTURE") < 0) {
-        printf("Failed to init IMG_CAPTURE\n");
-        return;
-    }
-    if(gpio_add_input(VID_RECORD, key_callback, GPIOEVENT_REQUEST_FALLING_EDGE, "VID_RECORD") < 0) {
-        printf("Failed to init VID_RECORD\n");
-        return;
-    }
-    if(gpio_add_input(INC_LED, key_callback, GPIOEVENT_REQUEST_FALLING_EDGE, "INC_LED") < 0) {
-        printf("Failed to init INC_LED\n");
-        return;
-    }
-    if(gpio_add_input(DEC_LED, key_callback, GPIOEVENT_REQUEST_FALLING_EDGE, "DEC_LED") < 0) {
-        printf("Failed to init DEC_LED\n");
-        return;
-    }
-
-    printf("GPIO init success:%d\n", gpio_count);
-}
-
-void gpio_deinit()                                                       // 取消并断开GPIO线程
-{
-    for (int i = 0; i < gpio_count; ++i) {
-        if (gpios[i].fd_in >= 0) {
-            close(gpios[i].fd_in);
-            pthread_cancel(gpios[i].thread);
-            pthread_join(gpios[i].thread, NULL);
         }
-        if (gpios[i].fd_out >= 0) {
-            close(gpios[i].fd_out);
+    }
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////
+// K230每个GPIO对应一个控制器。/dev/gpiochip后面的数字由内核分配，
+// 通过控制器名称匹配实际GPIO编号，避免设备树变动后按键错位。
+static int open_gpio_chip(int gpio)
+{
+    char path[64];
+    char label[32];
+    snprintf(path, sizeof(path), "/sys/class/gpio/gpiochip%d/label", gpio);
+    FILE *fp = fopen(path, "r");
+    if (fp == NULL) {
+        perror(path);
+        return -1;
+    }
+    int ret = fscanf(fp, "%31s", label);
+    fclose(fp);
+    if (ret != 1) {
+        return -1;
+    }
+
+    glob_t chips = {0};
+    int fd = -1;
+    if (glob("/dev/gpiochip*", 0, NULL, &chips) == 0) {
+        for (size_t i = 0; i < chips.gl_pathc; i++) {
+            fd = open(chips.gl_pathv[i], O_RDONLY);
+            if (fd < 0) continue;
+
+            struct gpiochip_info info = {0};
+            if (ioctl(fd, GPIO_GET_CHIPINFO_IOCTL, &info) == 0 &&
+                info.lines == 1 && strcmp(info.label, label) == 0) {
+                printf("GPIO%d -> %s\n", gpio, chips.gl_pathv[i]);
+                break;
+            }
+            close(fd);
+            fd = -1;
+        }
+    }
+    globfree(&chips);
+    return fd;
+}
+
+typedef struct {
+    int gpio;
+    int fd;
+    pthread_t thread;
+} gpio_key_t;
+
+static gpio_key_t keys[7];
+static int key_count = 0;
+
+static void *gpio_thread_func(void *arg)
+{
+    gpio_key_t *key = arg;
+    struct gpioevent_data event;
+    uint64_t last_time = 0;
+
+    while (1) {
+        // 阻塞等待按键事件，每个按键独立消抖300毫秒。
+        int n = read(key->fd, &event, sizeof(event));
+        if (n < 0 && errno == EINTR) continue;
+        if (n != sizeof(event)) break;
+        if (last_time != 0 && event.timestamp - last_time < 300000000ULL) {
+            continue;
+        }
+        last_time = event.timestamp;
+        ui_post_gpio_key(key->gpio);
+    }
+    return NULL;
+}
+
+static void gpio_add_input(int gpio)
+{
+    if (key_count >= 7) return;
+
+    int fd = open_gpio_chip(gpio);
+    if (fd < 0) {
+        printf("Cannot find GPIO%d\n", gpio);
+        return;
+    }
+
+    struct gpioevent_request req = {0};
+    req.lineoffset = 0;
+    req.handleflags = GPIOHANDLE_REQUEST_INPUT;
+    req.eventflags = GPIOEVENT_REQUEST_FALLING_EDGE;  // 七个按键均在按下时触发
+    strcpy(req.consumer_label, "gpio_key");
+    if (ioctl(fd, GPIO_GET_LINEEVENT_IOCTL, &req) < 0) {
+        printf("GPIO%d event failed: %s\n", gpio, strerror(errno));
+        close(fd);
+        return;
+    }
+    close(fd);
+
+    gpio_key_t *key = &keys[key_count];
+    key->gpio = gpio;
+    key->fd = req.fd;
+    if (pthread_create(&key->thread, NULL, gpio_thread_func, key) != 0) {
+        printf("GPIO%d thread failed\n", gpio);
+        close(req.fd);
+        return;
+    }
+    key_count++;
+}
+
+void gpio_user_init(void)
+{
+    led_init();
+    show_brightness();
+    set_image_scale(0);
+    usleep(10000);
+    set_mask_mode(1);
+
+    gpio_add_input(IMG_FREEZE);
+    gpio_add_input(LED_KEY);
+    gpio_add_input(IMG_CAPTURE);
+    gpio_add_input(IMG_SCALE);
+    gpio_add_input(MASK_MODE);
+    gpio_add_input(VID_RECORD);
+    gpio_add_input(WB_KEY);
+    printf("GPIO keys ready: %d/7\n", key_count);
+}
+
+void gpio_deinit(void)
+{
+    for (int i = 0; i < key_count; i++) {
+        pthread_cancel(keys[i].thread);
+        pthread_join(keys[i].thread, NULL);
+        close(keys[i].fd);
+    }
+    key_count = 0;
+
+    for (int i = 0; i < 7; i++) {
+        led_set(led_pins[i], 0);
+        if (led_exported[i]) {
+            char number[8];
+            snprintf(number, sizeof(number), "%d", led_pins[i]);
+            gpio_write_file("/sys/class/gpio/unexport", number);
+            led_exported[i] = 0;
         }
     }
 }

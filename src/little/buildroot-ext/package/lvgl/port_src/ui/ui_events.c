@@ -60,7 +60,7 @@ static void delete_event_handler_with_id(lv_event_t * e) {                 // �
     }
     
     // 检查是否正在录像
-    if (recording_state == RECORDING_STATE_RECORDING) {
+    if (record_busy()) {
         msg_append("录像中,无法删除!");
         return;
     }
@@ -348,7 +348,7 @@ void create_folder(lv_event_t * e) {                // 创建患者目录及其U
     }
     
     // 检查是否正在录像
-    if (recording_state == RECORDING_STATE_RECORDING) {
+    if (record_busy()) {
         msg_append("录像中,无法创建新ID!");
         return;
     }
@@ -401,8 +401,6 @@ uint8_t current_gamma = 5;                  // 默认亮度
 uint8_t current_Contrast = 2;               // 默认对比度
 uint8_t current_Saturation = 13;            // 默认饱和度
 uint8_t current_Sharp = 4;                  // 默认清晰度
-uint8_t current_ImgScale = 1;               // 默认缩放
-uint8_t current_MaskMode = 1;               // 默认边框类型
 
 void DecImgGammaVal(lv_event_t * e)				// 减小Gamma值
 {
@@ -509,54 +507,3 @@ void IncImgSharp(lv_event_t * e)				// 增大Sharp值
 	uart_send_cmd(7, Sharp, 1);
 	usleep(10000);
 }
-
-void ImgShrink(lv_event_t * e)					// 缩小图像
-{
-	// Your code here
-	if (current_ImgScale > 0) {
-		current_ImgScale--;
-	}
-
-	// 调用uart_send_cmd函数发送ImgScale值数据帧
-	uint8_t ImgScale[1] = {current_ImgScale};
-	uart_send_cmd(8, ImgScale, 1);
-	usleep(10000);
-}
-
-void ImgEnlarge(lv_event_t * e)					// 放大图像
-{
-	// Your code here
-	if (current_ImgScale < 2) {
-		current_ImgScale++;
-	}
-
-	// 调用uart_send_cmd函数发送ImgScale值数据帧
-	uint8_t ImgScale[1] = {current_ImgScale};
-	uart_send_cmd(8, ImgScale, 1);
-	usleep(10000);
-}
-
-void DecMask(lv_event_t * e)						// 边框类型减
-{
-    if (current_MaskMode > 1) {
-        current_MaskMode--;
-    }
-
-    // 调用uart_send_cmd函数发送ImgScale值数据帧
-	uint8_t MaskMode[1] = {current_MaskMode};
-	uart_send_cmd(3, MaskMode, 1);
-	usleep(10000);
-}
-
-void IncMask(lv_event_t * e)						// 边框类型加
-{
-    if (current_MaskMode < 3) {
-        current_MaskMode++;
-    }
-
-    // 调用uart_send_cmd函数发送ImgScale值数据帧
-	uint8_t MaskMode[1] = {current_MaskMode};
-	uart_send_cmd(3, MaskMode, 1);
-	usleep(10000);
-}
-
